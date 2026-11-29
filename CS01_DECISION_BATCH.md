@@ -1,0 +1,5 @@
+# CS-01 T1 numerical decision batch
+
+Pinned upstream: fb0aeab213af7e00d400b87237be8b9d7095e7b5. Manual-only workflow; research-only overlay, no upstream source mutation, no staging.
+G1 native ClassicalStatistics with 1/2/4 OpenMP threads; G2 native full input and independent chunk summaries (1024/4000/16000); G3 offset and ordinary controls; G4 constant weights in parallel and variable weights serial (separate known weight-iteration issue excluded); G5 float input/double accumulator, double/double, float/float; G6 unshifted public FITS images and fixed central tiles (optical/IR, not radio-specific); G7 50-digit two-pass weighted sample variance for represented input; G8 same runner ABBA three repeats, whole process CPU/RSS and internal wall time. No artificial offsets on observations.
+The candidate is an experimental delta-based positive-weight merge overlay compiled against the same upstream library; it is not a final patch. No result or GO until native run and scientific materiality review. Use fixed data SHA and inspect headers/checksums. No user datasets or secrets.

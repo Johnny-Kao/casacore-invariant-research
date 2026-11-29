@@ -1,0 +1,62 @@
+name: CS-01 G1-G8 decision batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ cmake ninja-build flex bison libblas-dev liblapack-dev libcfitsio-dev wcslib-dev libfftw3-dev gfortran libncurses-dev libreadline-dev libhdf5-serial-dev libboost-dev libboost-filesystem-dev libboost-test-dev libdeflate-dev libgsl-dev python3-astropy python3-numpy time
+      - name: Observation data and provenance
+        run: |
+          /usr/bin/python3 cs01_data.py
+          lscpu > evidence/cpu.txt
+          uname -a > evidence/uname.txt
+          g++ --version > evidence/compiler.txt
+      - name: Pinned native build and research-only overlay
+        run: |
+          git clone https://github.com/casacore/casacore.git upstream
+          git -C upstream checkout --detach fb0aeab213af7e00d400b87237be8b9d7095e7b5
+          git -C upstream rev-parse HEAD
+          python3 cs01_overlay.py
+          cp cs01_matrix.cc upstream/scimath/StatsFramework/test/tCS01Matrix.cc
+          printf '\nadd_executable(tCS01Baseline tCS01Matrix.cc)\ntarget_link_libraries(tCS01Baseline casa_scimath)\nadd_executable(tCS01Candidate tCS01Matrix.cc)\ntarget_link_libraries(tCS01Candidate casa_scimath)\ntarget_include_directories(tCS01Candidate BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/cs01-overlay)\n' >> upstream/scimath/StatsFramework/test/CMakeLists.txt
+          cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DUSE_OPENMP=ON -DBUILD_PYTHON3=OFF -DBUILD_DYSCO=OFF -DBUILD_SISCO=OFF -DBUILD_FFTPACK_DEPRECATED=ON -DUSE_HDF5=ON
+          cmake --build build --target tCS01Baseline tCS01Candidate tClassicalStatistics --parallel 3
+      - name: G1-G7 native matrix and upstream control
+        run: |
+          export OMP_DYNAMIC=FALSE
+          build/scimath/StatsFramework/test/tCS01Baseline evidence/*.bin > evidence/baseline.csv
+          build/scimath/StatsFramework/test/tCS01Candidate evidence/*.bin > evidence/candidate.csv
+          OMP_NUM_THREADS=2 ctest --test-dir build -R '^tClassicalStatistics$' --output-on-failure | tee evidence/upstream-control.txt
+      - name: G8 paired CPU, RAM and wall time
+        run: |
+          export OMP_DYNAMIC=FALSE
+          for n in 1 2 4; do
+            for rep in 1 2 3; do
+              for v in Baseline Candidate Candidate Baseline; do
+                /usr/bin/time -f "threads=$n rep=$rep variant=$v user=%U system=%S wall=%e peak_rss_kib=%M" -a -o evidence/resource.txt \
+                  build/scimath/StatsFramework/test/tCS01$v bench evidence/m13_whole.bin "$n" >> evidence/bench.csv
+              done
+            done
+          done
+      - name: Report diagnostic coverage and observed error
+        if: always()
+        run: |
+          python3 cs01_summary.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cs01-decision-evidence
+          path: |
+            evidence/*.csv
+            evidence/*.txt
+            evidence/*.json
+          if-no-files-found: warn
+          retention-days: 14
