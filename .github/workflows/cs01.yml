@@ -1,0 +1,33 @@
+name: CS-01 variance merge diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ cmake ninja-build flex bison libblas-dev liblapack-dev libcfitsio-dev wcslib-dev libfftw3-dev gfortran libncurses-dev libreadline-dev libhdf5-serial-dev libboost-dev libboost-filesystem-dev libboost-test-dev libdeflate-dev libgsl-dev
+      - name: Build pinned upstream and isolated diagnostic
+        run: |
+          git clone https://github.com/casacore/casacore.git upstream
+          git -C upstream checkout --detach fb0aeab213af7e00d400b87237be8b9d7095e7b5
+          git -C upstream rev-parse HEAD
+          cp cs01.cc upstream/scimath/StatsFramework/test/tCS01Probe.cc
+          printf '\nadd_executable(tCS01Probe tCS01Probe.cc)\ntarget_link_libraries(tCS01Probe casa_scimath)\n' >> upstream/scimath/StatsFramework/test/CMakeLists.txt
+          cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DUSE_OPENMP=ON -DBUILD_PYTHON3=OFF -DBUILD_DYSCO=OFF -DBUILD_SISCO=OFF -DBUILD_FFTPACK_DEPRECATED=ON -DUSE_HDF5=ON
+          cmake --build build --target tCS01Probe tClassicalStatistics --parallel 3
+      - name: Run numerical diagnostics and upstream control
+        run: |
+          set +e
+          build/scimath/StatsFramework/test/tCS01Probe | tee -a "$GITHUB_STEP_SUMMARY"
+          diagnostic=${PIPESTATUS[0]}
+          OMP_NUM_THREADS=2 ctest --test-dir build -R '^tClassicalStatistics$' --output-on-failure
+          native=$?
+          echo "diagnostic_exit=$diagnostic upstream_control_exit=$native" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$diagnostic" -ne 0 ] || [ "$native" -ne 0 ]; then exit 1; fi
