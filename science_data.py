@@ -16,14 +16,25 @@ with fits.open(f) as h:
         for name,v in [("control_linear",np.arange(8.)),("control_four",np.array([0,0,1,0.]))]:
             out.write(f"{name} {len(v)} "+" ".join(map(str,v))+"\n")
         count=0
+        segments=[]
+        manifest["finite_voxels"]=int(np.isfinite(a).sum())
         for iy in np.linspace(0,a.shape[1]-1,20,dtype=int):
             for ix in np.linspace(0,a.shape[2]-1,20,dtype=int):
                 v=a[:,iy,ix].astype(float)
-                if not np.isfinite(v).all(): continue
-                out.write(f"smc_{iy}_{ix} {len(v)} "+" ".join(map(str,v))+"\n")
-                count+=1
-        assert count>0
+                # Do not fill invalid channels or interpolate across gaps.
+                edges=np.flatnonzero(np.diff(np.r_[False,np.isfinite(v),False].astype(np.int8)))
+                for start,stop in zip(edges[::2],edges[1::2]):
+                    if stop-start<4: continue
+                    name=f"smc_{iy}_{ix}_{start}_{stop}"
+                    segment=v[start:stop]
+                    out.write(f"{name} {len(segment)} "+" ".join(map(str,segment))+"\n")
+                    segments.append(dict(name=name,y=int(iy),x=int(ix),channel_start=int(start),channel_stop_exclusive=int(stop)))
+                    count+=1
         manifest["spectra"]=count
+        manifest["segments"]=segments
+        if not count:
+            print(json.dumps(manifest,indent=2))
+            raise RuntimeError("No contiguous finite spectral segments of at least four channels in fixed spatial sample")
 with (e/"weighted.txt").open("w") as out:
     def write(name,x,w,m):
         x,w,m=x.ravel(),w.ravel(),m.ravel()
