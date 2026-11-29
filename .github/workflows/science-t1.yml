@@ -1,0 +1,53 @@
+name: CASA-06 and CASA-13 science validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies and source
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ cmake ninja-build flex bison libblas-dev liblapack-dev libcfitsio-dev wcslib-dev libfftw3-dev gfortran libncurses-dev libreadline-dev libhdf5-serial-dev libboost-dev libboost-filesystem-dev libboost-test-dev libdeflate-dev libgsl-dev python3-astropy python3-scipy python3-casacore
+          git clone https://github.com/casacore/casacore.git upstream
+          git -C upstream checkout --detach fb0aeab213af7e00d400b87237be8b9d7095e7b5
+      - name: Prepare fixed observation and upstream fixtures
+        run: |
+          mkdir fixtures
+          tar -xzf upstream/ms/MSSel/test/mssel_test_small.ms.tgz -C fixtures
+          tar -xzf upstream/ms/MSSel/test/mssel_test_small_multifield_spw.ms.tgz -C fixtures
+          /usr/bin/python3 science_data.py
+      - name: Native baseline
+        run: |
+          cp science_probe.cc upstream/scimath/StatsFramework/test/tScienceProbe.cc
+          printf '\nadd_executable(tScienceProbe tScienceProbe.cc)\ntarget_link_libraries(tScienceProbe casa_scimath)\n' >> upstream/scimath/StatsFramework/test/CMakeLists.txt
+          cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DUSE_OPENMP=ON -DBUILD_PYTHON3=OFF -DBUILD_DYSCO=OFF -DBUILD_SISCO=OFF -DBUILD_FFTPACK_DEPRECATED=ON -DUSE_HDF5=ON
+          cmake --build build --target tScienceProbe tClassicalStatistics tInterpolate1D tInterpolateArray1D --parallel 3
+          build/scimath/StatsFramework/test/tScienceProbe evidence/spectra.txt evidence/weighted.txt > evidence/baseline.csv
+          OMP_NUM_THREADS=2 ctest --test-dir build -R '^(tClassicalStatistics|tInterpolate1D|tInterpolateArray1D)$' --output-on-failure | tee evidence/baseline-tests.txt
+      - name: Research candidate and identical validation
+        run: |
+          python3 science_candidate.py
+          git -C upstream diff -- scimath/Functionals/Interpolate1D.tcc scimath/Mathematics/InterpolateArray1D.tcc scimath/StatsFramework/StatisticsDataset.tcc > evidence/candidate.diff
+          cmake --build build --target tScienceProbe tClassicalStatistics tInterpolate1D tInterpolateArray1D --parallel 3
+          build/scimath/StatsFramework/test/tScienceProbe evidence/spectra.txt evidence/weighted.txt > evidence/candidate.csv
+          OMP_NUM_THREADS=2 ctest --test-dir build -R '^(tClassicalStatistics|tInterpolate1D|tInterpolateArray1D)$' --output-on-failure | tee evidence/candidate-tests.txt
+      - name: Oracle comparison
+        run: |
+          /usr/bin/python3 science_report.py > evidence/report.txt
+          tail -30 evidence/report.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: science-decision-evidence
+          path: |
+            evidence/*.csv
+            evidence/*.txt
+            evidence/*.json
+            evidence/*.diff
+          if-no-files-found: warn
+          retention-days: 14
